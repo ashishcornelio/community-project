@@ -24,7 +24,7 @@ def main():
         class_num=args.class_num,
         subject=args.subject,
         force=args.force,
-    )
+    )2
 
     indexed = sum(1 for item in summary if item["status"] == "indexed")
     skipped = sum(1 for item in summary if item["status"] == "skipped")
