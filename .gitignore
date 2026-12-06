@@ -3,5 +3,9 @@ venv/
 __pycache__/
 text books/
 uploads/
+models/
+gguf/
+*.gguf
+.env
 COMMUNITY_PROJECT(10-10-2026).pdf
 COMMUNITY_PROJECT(10-10-2026)_updated.pptx

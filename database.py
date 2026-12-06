@@ -28,10 +28,6 @@ def get_db():
     conn.row_factory = sqlite3.Row
     return conn
 
-COLLEGE_SUBJECT_CODES = ('CS-C', 'CS-DSA', 'AIDS-AI')
-LEGACY_COLLEGE_SLUGS = ('c-pointers-memory', 'data-structures-stack-queue')
-
-
 def migrate_schema(conn):
     """Bring pre-existing databases up to date without losing user data."""
     cursor = conn.cursor()
@@ -69,13 +65,15 @@ def migrate_schema(conn):
 
 
 def cleanup_legacy_college_content(conn):
-    """Remove legacy non-school curriculum and career guidance records."""
+    """Remove any residual college/engineering content that should not exist in the school-only platform."""
+    college_codes = ('CS-C', 'CS-DSA', 'AIDS-AI')
+    legacy_slugs  = ('c-pointers-memory', 'data-structures-stack-queue')
     cursor = conn.cursor()
 
     cursor.execute(
         "SELECT id FROM subjects WHERE category = 'College' OR code IN (%s)" %
-        ",".join("?" for _ in COLLEGE_SUBJECT_CODES),
-        COLLEGE_SUBJECT_CODES,
+        ",".join("?" for _ in college_codes),
+        college_codes,
     )
     subject_ids = [row[0] for row in cursor.fetchall()]
 
@@ -88,8 +86,8 @@ def cleanup_legacy_college_content(conn):
         topic_ids.extend(row[0] for row in cursor.fetchall())
 
     cursor.execute(
-        "SELECT id FROM topics WHERE slug IN (%s)" % ",".join("?" for _ in LEGACY_COLLEGE_SLUGS),
-        LEGACY_COLLEGE_SLUGS,
+        "SELECT id FROM topics WHERE slug IN (%s)" % ",".join("?" for _ in legacy_slugs),
+        legacy_slugs,
     )
     topic_ids.extend(row[0] for row in cursor.fetchall())
     topic_ids = sorted(set(topic_ids))
@@ -180,7 +178,7 @@ def init_db():
         kannada_explanation TEXT NOT NULL,
         hindi_explanation TEXT NOT NULL,
         formula_box TEXT,
-        visual_type TEXT, -- 'linear_graph', 'force_sim', 'photosynthesis', 'c_pointer', 'none'
+        visual_type TEXT, -- 'linear_graph', 'force_sim', 'photosynthesis', 'none'
         prerequisite_text TEXT,
         textbook_ref TEXT,
         textbook_id INTEGER,

@@ -14,6 +14,10 @@ import io
 import re
 import secrets
 import uuid
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from flask import Flask, request, jsonify, render_template, send_from_directory, send_file, session, redirect, url_for
 from database import get_db, init_db
 from ai_engine import ai_engine
