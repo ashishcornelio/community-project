@@ -435,9 +435,14 @@
               <p style="font-size:0.78rem; color:var(--text-muted);">24/7 Personalized High School Study Assistant</p>
             </div>
           </div>
-          <span class="chip" style="font-size:0.75rem; border-color:var(--secondary); color:var(--secondary);">
-            ● Online & Ready
-          </span>
+          <div style="display:flex; align-items:center; gap:0.6rem;">
+            <button type="button" id="clear-chat-btn" class="btn-secondary" title="Clear this screen; saved answers remain in Progress & Gaps">
+              Clear chat
+            </button>
+            <span class="chip" style="font-size:0.75rem; border-color:var(--secondary); color:var(--secondary);">
+              ● Online & Ready
+            </span>
+          </div>
         </div>
 
         <!-- Chat Stream -->
@@ -445,7 +450,7 @@
           <div class="chat-empty-state">Your saved conversations will appear here.</div>
         </div>
 
-        <!-- Textbook Scope (answers are grounded in these PDFs) -->
+        <!-- Optional class and subject context for the AI assistant -->
         <div class="chat-scope-bar">
           <label class="chat-scope-label">Class
             <select id="doubt-class-select" class="chat-scope-select">
@@ -464,7 +469,7 @@
               <option value="Kannada">Kannada</option>
             </select>
           </label>
-          <span class="chat-scope-hint">Answers are quoted from your textbook PDF with book, chapter and page number.</span>
+          <span class="chat-scope-hint">Ask about school subjects, general knowledge, or anything you're curious about.</span>
         </div>
 
         <!-- Input Row -->
@@ -619,7 +624,7 @@
               </defs>
             </svg>
             <div class="circle-progress-center">
-              <div class="circle-score-val" id="circle-score-val">75%</div>
+              <div class="circle-score-val" id="circle-score-val">—</div>
               <div style="font-size:0.75rem; color:var(--text-muted); font-weight:700;">OVERALL MASTERY</div>
             </div>
           </div>
@@ -627,19 +632,19 @@
           <!-- Status Counts Breakdown -->
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; width:100%; margin-top:0.5rem;">
             <div class="glass-panel" style="padding:0.75rem; text-align:center;">
-              <div style="font-size:1.3rem; font-weight:800; color:#34d399;" id="stat-completed-count">2</div>
+              <div style="font-size:1.3rem; font-weight:800; color:#34d399;" id="stat-completed-count">0</div>
               <div style="font-size:0.72rem; color:var(--text-muted); font-weight:600;">COMPLETED</div>
             </div>
             <div class="glass-panel" style="padding:0.75rem; text-align:center;">
-              <div style="font-size:1.3rem; font-weight:800; color:#fbbf24;" id="stat-in-progress-count">1</div>
+              <div style="font-size:1.3rem; font-weight:800; color:#fbbf24;" id="stat-in-progress-count">0</div>
               <div style="font-size:0.72rem; color:var(--text-muted); font-weight:600;">IN PROGRESS</div>
             </div>
             <div class="glass-panel" style="padding:0.75rem; text-align:center;">
-              <div style="font-size:1.3rem; font-weight:800; color:#f87171;" id="stat-critical-count">1</div>
+              <div style="font-size:1.3rem; font-weight:800; color:#f87171;" id="stat-critical-count">0</div>
               <div style="font-size:0.72rem; color:var(--text-muted); font-weight:600;">CRITICAL GAP</div>
             </div>
             <div class="glass-panel" style="padding:0.75rem; text-align:center;">
-              <div style="font-size:1.3rem; font-weight:800; color:#94a3b8;" id="stat-not-started-count">4</div>
+              <div style="font-size:1.3rem; font-weight:800; color:#94a3b8;" id="stat-not-started-count">0</div>
               <div style="font-size:0.72rem; color:var(--text-muted); font-weight:600;">NOT STARTED</div>
             </div>
           </div>
@@ -658,7 +663,7 @@
       <div class="glass-panel" style="padding:1.75rem;">
         <div class="section-title-row">
           <div>
-            <h3 style="font-size:1.35rem;">🔍 AI Learning-Gap Detection Analysis</h3>
+            <h3 style="font-size:1.35rem;">🔍 Your quiz results and topics to review</h3>
             <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:0.2rem;">
               Topics evaluated based on quiz performance. Scores below 70% automatically trigger targeted revision recommendations.
             </p>
@@ -688,7 +693,7 @@
           <div>
             <h3 style="font-size:1.35rem;">💬 Your Doubt-Solver Conversations</h3>
             <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:0.2rem;">
-              Questions you asked and textbook answers, saved privately to your account.
+              Your AI questions and answers are saved privately here, even when you clear the chat screen.
             </p>
           </div>
           <button class="btn-secondary" onclick="window.navigateTo('doubt-solver')">Open Doubt Solver</button>
@@ -702,9 +707,9 @@
       <div class="glass-panel" style="padding:1.75rem; margin-top:1.5rem;">
         <div class="section-title-row">
           <div>
-            <h3 style="font-size:1.35rem;">🌲 Prerequisite Tree & Learning Gap Map</h3>
+            <h3 style="font-size:1.35rem;" id="prereq-map-title">🌲 Prerequisites for your revision topic</h3>
             <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:0.2rem;">
-              Concept dependencies (Fractions → Algebraic Variables → Linear Equations). System verifies foundational prerequisites before prescribing advanced topics.
+              Foundational concepts related to the topic you most need to review.
             </p>
           </div>
           <span class="chip" style="font-size:0.75rem;">Dependency Graph</span>

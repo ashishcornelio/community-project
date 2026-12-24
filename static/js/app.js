@@ -21,6 +21,7 @@ class AppState {
     this.currentTopicSlug = "linear-equations";
     this.currentTopicData = null;
     this.allTopics = [];
+    this.progressData = null;
   }
 }
 
@@ -52,6 +53,10 @@ window.navigateTo = function(viewName) {
   if (targetSec) {
     targetSec.classList.add("active");
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  if (viewName === "doubt-solver" && window.doubtSolver) {
+    window.doubtSolver.scrollToLatest();
   }
 
   // View-specific trigger hooks
@@ -164,6 +169,7 @@ function setupGradeSelector() {
   select.addEventListener("change", async (e) => {
     window.appState.currentGrade = e.target.value;
     window.appState.currentUser.grade = `Class ${e.target.value}`;
+    if (window.progressTracker) await window.progressTracker.loadUserProgress();
     await loadDashboardSubjects();
     await loadTopicLearningSidebar();
     if (window.appState.currentTopicSlug) {
@@ -171,7 +177,6 @@ function setupGradeSelector() {
     }
     await loadNotesTopics(window.appState.currentTopicSlug);
     if (window.quizEngine) await window.quizEngine.loadQuizTopics();
-    if (window.progressTracker) await window.progressTracker.loadUserProgress();
     window.navigateTo("learn");
   });
 }
@@ -407,7 +412,18 @@ async function loadDashboardSubjects() {
     const grid = document.getElementById("dash-subjects-grid");
     if (!grid) return;
 
-    grid.innerHTML = data.subjects.map(s => `
+    const subjectProgress = new Map(
+      ((window.appState.progressData && window.appState.progressData.subject_breakdown) || [])
+        .map(item => [item.subject.toLowerCase(), item])
+    );
+    grid.innerHTML = data.subjects.map(s => {
+      const progress = subjectProgress.get(s.name.toLowerCase());
+      const hasAttempts = Boolean(progress && progress.quiz_attempts > 0);
+      const score = hasAttempts ? progress.average : 0;
+      const activityLabel = hasAttempts
+        ? `${progress.average}% quiz average • ${progress.attempted_topics}/${progress.total_topics} topics attempted`
+        : `No quiz attempts • ${s.topic_count || 0} topics available`;
+      return `
       <div class="subject-card glass-panel" onclick="window.filterBySubject(${s.id})">
         <div class="subject-card-header">
           <span class="subject-card-icon">${s.icon}</span>
@@ -417,15 +433,16 @@ async function loadDashboardSubjects() {
         </div>
         <div class="subject-card-title">${s.name}</div>
         <div class="subject-card-desc">${s.description}</div>
-        <div class="subject-progress-bar-bg">
-          <div class="subject-progress-bar-fill" style="width:70%; background:${s.color};"></div>
+        <div class="subject-progress-bar-bg" aria-label="${activityLabel}">
+          <div class="subject-progress-bar-fill" style="width:${score}%; background:${s.color};"></div>
         </div>
         <div style="display:flex; justify-content:space-between; font-size:0.78rem; color:var(--text-muted);">
-          <span>${s.topic_count || 2} Core Topics</span>
+          <span>${activityLabel}</span>
           <span style="color:${s.color}; font-weight:700;">Explore →</span>
         </div>
       </div>
-    `).join("");
+    `;
+    }).join("");
 
     // Load featured textbooks row on dashboard
     await loadDashboardTextbooks();
@@ -846,14 +863,21 @@ async function loadNotesTopics(preferredSlug = null) {
       throw new Error(data.error || "Could not load curriculum topics");
     }
 
+    const visibleTopics = data.topics.filter(topic =>
+      !["english", "hindi", "kannada"].includes(String(topic.subject_name || "").trim().toLowerCase())
+    );
     const currentSlug = preferredSlug
       || (window.appState.currentTopicData && window.appState.currentTopicData.slug)
       || topicSelect.value
       || window.appState.currentTopicSlug;
-    topicSelect.innerHTML = data.topics.map(topic => `
+    topicSelect.innerHTML = visibleTopics.map(topic => `
       <option value="${topic.slug}">[${topic.subject_name}] ${topic.name}</option>
     `).join("");
-    const selectedTopic = data.topics.find(topic => topic.slug === currentSlug) || data.topics[0];
+    if (!visibleTopics.length) {
+      topicSelect.innerHTML = `<option value="">No eligible topics for this class</option>`;
+      return;
+    }
+    const selectedTopic = visibleTopics.find(topic => topic.slug === currentSlug) || visibleTopics[0];
     if (selectedTopic) topicSelect.value = selectedTopic.slug;
   } catch (err) {
     console.error("Notes topic load error:", err);
@@ -871,18 +895,23 @@ async function triggerNotesGeneration() {
   const slug = topicSelect ? topicSelect.value : "";
   const format = formatSelect ? formatSelect.value : "short_notes";
   const lang = window.appState ? window.appState.currentLanguage : "en";
+  const generateButton = document.getElementById("generate-notes-btn");
   if (!slug) {
     outputContainer.innerHTML = `<p style="color:var(--danger);">Choose a topic before generating notes.</p>`;
     return;
   }
 
-  outputContainer.innerHTML = `<div style="text-align:center; padding:3rem;"><div class="chip">Preparing notes for this topic... ⏳</div></div>`;
+  if (generateButton) generateButton.disabled = true;
+  outputContainer.innerHTML = `<div style="text-align:center; padding:3rem;"><div class="chip">Generating notes with AI (up to 45 seconds)... ⏳</div></div>`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const res = await fetch("/api/generate-notes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ topic_slug: slug, format_type: format, language: lang })
+      body: JSON.stringify({ topic_slug: slug, format_type: format, language: lang }),
+      signal: controller.signal
     });
 
     const data = await res.json();
@@ -898,7 +927,13 @@ async function triggerNotesGeneration() {
     }
   } catch (err) {
     console.error("Notes generation error:", err);
-    outputContainer.innerHTML = `<p style="color:var(--danger);">Could not generate notes. Check your connection and try again.</p>`;
+    const message = err.name === "AbortError"
+      ? "Generating notes took too long. Please try again."
+      : "Could not generate notes. Check your connection and try again.";
+    outputContainer.innerHTML = `<p style="color:var(--danger);">${message}</p>`;
+  } finally {
+    clearTimeout(timeoutId);
+    if (generateButton) generateButton.disabled = false;
   }
 }
 
@@ -932,7 +967,10 @@ function renderMindMapSVG(mindMapData, container) {
     <div class="glass-panel" style="padding:1.5rem;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
         <h3 style="font-size:1.4rem;">🧠 Interactive Concept Tree: ${escapeSvg(mindMapData.name)}</h3>
-        <span class="chip">SVG Visual Graph</span>
+        <div style="display:flex; align-items:center; gap:0.6rem;">
+          <span class="chip">SVG Visual Graph</span>
+          <button type="button" class="btn-secondary" id="mind-map-download-btn">Download mind map</button>
+        </div>
       </div>
       <div class="mind-map-svg-wrap">
         <svg id="mind-map-svg" width="100%" height="450" viewBox="0 0 850 450" style="background:#0b1120; border-radius:12px;">
@@ -985,6 +1023,30 @@ function renderMindMapSVG(mindMapData, container) {
       </div>
     </div>
   `;
+
+  const downloadButton = container.querySelector("#mind-map-download-btn");
+  if (downloadButton) {
+    downloadButton.addEventListener("click", () => {
+      const svg = container.querySelector("#mind-map-svg");
+      if (!svg) return;
+      const svgFile = new Blob(
+        [new XMLSerializer().serializeToString(svg)],
+        { type: "image/svg+xml;charset=utf-8" }
+      );
+      const objectUrl = URL.createObjectURL(svgFile);
+      const link = document.createElement("a");
+      const filename = String(mindMapData.name || "concept-mind-map")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "concept-mind-map";
+      link.href = objectUrl;
+      link.download = `${filename}.svg`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    });
+  }
 }
 
 // ==========================================
@@ -1236,8 +1298,12 @@ async function loadDashboardTextbooks() {
     const data = await res.json();
     if (!data.success || !data.textbooks) return;
 
-    // Show 4 representative core textbooks (Maths, Science, English, Kannada)
-    const featured = data.textbooks.slice(0, 4);
+    // Feature different core subjects instead of the first several books in catalog order.
+    const normalizeSubject = subject =>
+      String(subject || "").trim().toLowerCase().replace("mathematics", "maths");
+    const featured = ["Maths", "Science", "English", "Kannada"]
+      .map(subject => data.textbooks.find(book => normalizeSubject(book.subject) === normalizeSubject(subject)))
+      .filter(Boolean);
     container.innerHTML = featured.map(b => {
       const safeTitle = b.title.replace(/'/g, "\\'");
       return `

@@ -44,9 +44,6 @@ DEFAULT_OPENROUTER_FREE_MODELS = [
     "nvidia/nemotron-3.5-super-vl:free",
     "nvidia/nemotron-3.5-lightning:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "google/gemma-4-31b-it:free",
-    "cohere/north-mini-code:free",
 ]
 
 LANGUAGE_LABELS = {
@@ -126,7 +123,17 @@ class HybridLLMRouter:
             if self._local_permanently_unavailable:
                 return None
             try:
-                from local_llm import LocalGGUFEngine
+                from local_llm import DEFAULT_GGUF_FILE, LocalGGUFEngine, resolve_models_dir
+
+                filename = os.environ.get("LOCAL_GGUF_FILE", DEFAULT_GGUF_FILE).strip()
+                model_path = os.path.join(resolve_models_dir(), filename)
+                if not os.path.isfile(model_path):
+                    logger.warning(
+                        "Local GGUF model is not cached at %s; skipping local failover to avoid blocking on a download.",
+                        model_path,
+                    )
+                    self._local_permanently_unavailable = True
+                    return None
 
                 self._local_engine = LocalGGUFEngine()
                 return self._local_engine
@@ -432,102 +439,60 @@ class AIEngine:
         grade: str = None,
         textbook_id: int = None,
     ) -> dict:
-        """
-        AI Doubt Solver (Section 20), grounded in the local textbook PDF library.
-
-        1. Always runs `textbook_search_engine.search(...)` first.
-        2. If `result["found"]` is False, returns immediately WITHOUT calling any LLM
-           (strict zero-hallucination guardrail).
-        3. If `result["found"]` is True, passes retrieved textbook passages to
-           `HybridLLMRouter` to produce a clear, grounded explanation while preserving
-           every textbook citation, page number, and `read_url`.
-        """
-        from textbook_search import textbook_search_engine
-
-        class_num = None
-        if grade:
-            match = re.search(r"(8|9|10)", str(grade))
-            if match:
-                class_num = int(match.group(1))
-
-        result = textbook_search_engine.search(
-            query,
-            class_num=class_num,
-            subject=subject,
-            book_id=textbook_id,
-        )
-        result["language"] = language
-
-        # Strict zero-hallucination guardrail: never call an LLM when no passage matches
-        if not result.get("found"):
-            result["llm_provider"] = "none"
-            result["llm_model"] = "textbook_search_only"
-            return result
-
-        citations = result.get("results") or []
-        passages_block = []
-        source_lines = []
-        for idx, c in enumerate(citations, start=1):
-            chapter_label = (
-                f"Chapter {c['chapter_no']}: {c['chapter_title']}"
-                if c.get("chapter_no") and c.get("chapter_title")
-                else (c.get("chapter_title") or "Chapter not detected")
-            )
-            page_label = c.get("page_label") or str(c.get("page_no", ""))
-            page_line = f"Page {page_label}"
-            if c.get("printed_page") and str(c["printed_page"]) != str(c.get("page_no")):
-                page_line += f" (PDF page {c['page_no']})"
-
-            passages_block.append(
-                f"[Source {idx}]\n"
-                f"Book: {c.get('book_title')}\n"
-                f"Class: {c.get('class_num')} | Subject: {c.get('subject')}\n"
-                f"Chapter: {chapter_label}\n"
-                f"Page: {page_line}\n"
-                f"Read URL: {c.get('read_url')}\n"
-                f"Textbook Excerpt:\n{c.get('excerpt', '')}"
-            )
-            source_lines.append(
-                f"**{c.get('book_title')}**\n"
-                f"*{chapter_label}* | **{page_line}**\n"
-                f"> {c.get('excerpt', '')}\n\n"
-                f"[Open this textbook page]({c.get('read_url')})"
-            )
-
+        """Answer a user's question with the AI, without requiring textbook matches."""
         lang_name = LANGUAGE_LABELS.get(language, "English")
         system_prompt = (
-            "You are a Karnataka State Board (Classes 8, 9, and 10) study tutor inside LearnSphere AI.\n"
-            "STRICT GROUNDING RULE:\n"
-            "- Answer the student's doubt clearly and simply using ONLY the facts, definitions, formulas, "
-            "and examples present in the provided textbook passage(s).\n"
-            "- Do NOT add outside facts, unverified formulas, or information not supported by the passage(s).\n"
-            "- If the passage only partially answers the question, state clearly what the textbook passage explains.\n"
-            f"- Write your explanation in {lang_name}.\n"
-            "- Cite the exact book title, chapter, and page number in your explanation."
+            "You are LearnSphere AI, a helpful and accurate assistant. Answer questions on any topic; "
+            "school curriculum is not a limit on what you can discuss.\n"
+            "Answer the user's actual question directly and completely. For explanations, include the key "
+            "ideas, reasoning or steps, and useful examples. For multi-part questions, address every part. "
+            "Be concise for simple questions and thorough when the question calls for detail. "
+            "Do not stop mid-sentence or leave a list incomplete. Be honest about uncertainty and correct "
+            "false premises respectfully. Never direct the user to a textbook or external page instead of answering.\n"
+            f"Write your explanation in {lang_name}.\n"
+            "Format clearly with a short direct answer followed by headings or bullets when useful."
+        )
+        context = []
+        if isinstance(subject, str) and subject and subject.lower() != "auto":
+            context.append(f"Selected subject: {subject}")
+        if grade:
+            context.append(f"Student's class: {grade}")
+        context_text = (
+            "Optional audience context (this does not restrict the question's topic):\n"
+            + "\n".join(context)
+            + "\n\n"
+            if context
+            else ""
         )
         user_prompt = (
-            f"Student's Question: {query}\n\n"
-            "Retrieved Karnataka State Board Textbook Passages:\n\n"
-            + "\n\n---\n\n".join(passages_block)
+            f"{context_text}"
+            f"User's question:\n{query}"
         )
 
-        llm_res = self.router.chat(system_prompt, user_prompt, temperature=0.2, max_tokens=700)
+        llm_res = self.router.chat(system_prompt, user_prompt, temperature=0.3, max_tokens=1800)
         if llm_res.get("text"):
-            result["verbatim_response"] = result.get("response", "")
-            result["response"] = (
-                "### Textbook-Grounded Explanation\n\n"
-                + llm_res["text"].strip()
-                + "\n\n---\n\n"
-                + "### Textbook Reference & Page Link\n\n"
-                + "\n\n---\n\n".join(source_lines)
-            )
-            result["llm_provider"] = llm_res["provider"]
-            result["llm_model"] = llm_res["model"]
-        else:
-            result["llm_provider"] = "fallback_offline"
-            result["llm_model"] = "textbook_search_verbatim"
+            cleaned_ai_text = re.sub(r"(?m)^\s*-{3,}\s*$", "", llm_res["text"]).strip()
+            return {
+                "success": True,
+                "query": query,
+                "response": "### AI Answer\n\n" + cleaned_ai_text,
+                "related_actions": [],
+                "topic": "",
+                "language": language,
+                "llm_provider": llm_res["provider"],
+                "llm_model": llm_res["model"],
+            }
 
-        return result
+        return {
+            "success": False,
+            "query": query,
+            "error": "The AI service is temporarily unavailable. Please try again shortly.",
+            "related_actions": [],
+            "topic": "",
+            "language": language,
+            "llm_provider": llm_res.get("provider", "fallback_offline"),
+            "llm_model": llm_res.get("model", "unavailable"),
+        }
 
     def _build_template_notes(self, topic: dict, format_type: str, language: str) -> str:
         localized_explanations = {
@@ -626,7 +591,7 @@ class AIEngine:
             f"Hindi Explanation:\n{topic.get('hindi_explanation', '')}"
         )
 
-        llm_res = self.router.chat(system_prompt, user_prompt, temperature=0.25, max_tokens=800)
+        llm_res = self.router.chat(system_prompt, user_prompt, temperature=0.25, max_tokens=1200)
         if llm_res.get("text"):
             return {
                 "success": True,
@@ -674,24 +639,25 @@ class AIEngine:
 
         topics = []
         for row in cursor.fetchall():
-            attempts = row["attempts"]
-            score = row["mastery_score"]
-            if score is None:
-                score = row["average_score"] or 0
-            score = round(float(score), 1)
+            attempts = int(row["attempts"] or 0)
+            if attempts:
+                score = row["mastery_score"]
+                if score is None:
+                    score = row["average_score"]
+                score = round(float(score or 0), 1)
+                status = row["status"]
+                if status not in ("critical_gap", "needs_revision", "in_progress", "mastered"):
+                    if score < 50:
+                        status = "critical_gap"
+                    elif score < 70:
+                        status = "needs_revision"
+                    else:
+                        status = "mastered"
+            else:
+                score = None
+                status = "not_started"
 
-            status = row["status"]
-            if status not in ("critical_gap", "needs_revision", "in_progress", "mastered"):
-                if attempts == 0:
-                    status = "not_started"
-                elif score < 50:
-                    status = "critical_gap"
-                elif score < 70:
-                    status = "needs_revision"
-                else:
-                    status = "mastered"
-
-            recommendation = row["recommended_action"]
+            recommendation = row["recommended_action"] if attempts else None
             if not recommendation:
                 recommendation = {
                     "not_started": "Start with the simple explanation, then try a short practice quiz.",

@@ -38,7 +38,7 @@ them this that these those what which who whom whose why how when where do does
 did done can could should would will shall may might must please explain describe
 tell give show define definition define meaning means about with without from into
 onto of for to in on at by as and or but if then than so very simple words word
-step steps question questions answer answers doubt doubts topic topics also using
+step steps process processes question questions answer answers doubt doubts topic topics also using
 use find calculate write state mention list name called class textbook chapter
 page no number following true false correct incorrect option
 """.split())
@@ -341,6 +341,26 @@ def _best_excerpt(text, keywords, max_chars=1100):
     if end < len(sentences):
         excerpt = excerpt + " ..."
     return excerpt
+
+
+def _has_explanatory_context(text, keywords):
+    explanation_cues = re.compile(
+        r"\b(?:process(?:es)?|produc(?:e|es|ed|ing)|form(?:s|ed|ing)?|"
+        r"means?|defined|refers? to|called|known as|convert(?:s|ed|ing)?)\b",
+        re.IGNORECASE,
+    )
+    sentences = re.split(r"(?<=[.!?])\s+", text or "")
+    for sentence in sentences:
+        if explanation_cues.search(sentence) and all(
+            re.search(
+                rf"\b{re.escape(keyword[:max(3, len(keyword) - 1)])}\w*\b",
+                sentence,
+                re.IGNORECASE,
+            )
+            for keyword in keywords
+        ):
+            return True
+    return False
 
 
 class TextbookSearchEngine:
@@ -725,10 +745,13 @@ class TextbookSearchEngine:
                 if stem and stem in chapter_norm:
                     title_hits += 1
 
-            # Short queries must match the chapter/topic heading. This rejects
-            # incidental mentions (e.g. a metals chapter page that only says
-            # the word "electricity" in passing).
-            if len(keywords) <= 2 and title_hits == 0:
+            # A short query must match the chapter heading or appear in an
+            # explanatory sentence, rather than only being mentioned in passing.
+            if (
+                len(keywords) <= 2
+                and title_hits == 0
+                and not _has_explanatory_context(row["text"], keywords)
+            ):
                 continue
 
             rank_bonus = max(0.0, -float(row.get("rank") or 0.0))

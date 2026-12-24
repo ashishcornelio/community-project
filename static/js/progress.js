@@ -23,13 +23,16 @@ class ProgressTracker {
       const res = await fetch(`/api/progress?grade=${grade}`);
       const data = await res.json();
       if (!data.success) return;
+      window.appState.progressData = data;
+      const hasQuizData = Boolean(data.has_quiz_data);
 
       // Update Circle Gauge
       const scoreValEl = document.getElementById("circle-score-val");
       const circleSvgFill = document.getElementById("circle-svg-fill");
-      if (scoreValEl) scoreValEl.textContent = `${Math.round(data.overall_mastery)}%`;
+      const masteryLabel = hasQuizData ? `${Math.round(data.overall_mastery)}%` : "—";
+      if (scoreValEl) scoreValEl.textContent = masteryLabel;
       const dashboardMastery = document.getElementById("metric-overall-mastery");
-      if (dashboardMastery) dashboardMastery.textContent = `${Math.round(data.overall_mastery)}%`;
+      if (dashboardMastery) dashboardMastery.textContent = masteryLabel;
 
       if (circleSvgFill) {
         const circumference = 2 * Math.PI * 70; // r=70
@@ -60,10 +63,15 @@ class ProgressTracker {
           <div style="margin-bottom: 1.1rem;">
             <div style="display:flex; justify-content:space-between; font-size:0.9rem; font-weight:600; margin-bottom:0.35rem;">
               <span>${sb.subject}</span>
-              <span style="color:${sb.color}; font-family:var(--font-mono);">${sb.average}%</span>
+              <span style="color:${sb.color}; font-family:var(--font-mono);">
+                ${sb.average === null ? "No quiz data yet" : `${sb.average}% average`}
+              </span>
             </div>
             <div class="subject-progress-bar-bg">
-              <div class="subject-progress-bar-fill" style="width:${sb.average}%; background:${sb.color};"></div>
+              <div class="subject-progress-bar-fill" style="width:${sb.average || 0}%; background:${sb.color};"></div>
+            </div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">
+              ${sb.attempted_topics}/${sb.total_topics} topics attempted • ${sb.quiz_attempts} quiz attempts
             </div>
           </div>
         `).join("");
@@ -72,7 +80,11 @@ class ProgressTracker {
       // Update Gap Table
       const gapTableBody = document.getElementById("gap-table-body");
       if (gapTableBody && data.topics_gaps) {
-        gapTableBody.innerHTML = data.topics_gaps.map(g => {
+        const statusOrder = { critical_gap: 0, needs_revision: 1, in_progress: 2, mastered: 3, not_started: 4 };
+        const prioritizedGaps = [...data.topics_gaps].sort((a, b) =>
+          statusOrder[a.status] - statusOrder[b.status] || (a.score ?? 101) - (b.score ?? 101)
+        );
+        gapTableBody.innerHTML = prioritizedGaps.map(g => {
           let badgeText = "Mastered";
           if (g.status === "critical_gap") badgeText = "⚠️ Critical Gap";
           else if (g.status === "needs_revision") badgeText = "🔄 Needs Revision";
@@ -89,7 +101,7 @@ class ProgressTracker {
                 <span class="status-badge ${g.status}">${badgeText}</span>
               </td>
               <td style="font-family:var(--font-mono); font-weight:700;">
-                ${g.score}% <span style="font-size:0.75rem; color:var(--text-muted);">(${g.attempts} tests)</span>
+                ${g.attempts ? `${g.score}% <span style="font-size:0.75rem; color:var(--text-muted);">(${g.attempts} quiz attempts)</span>` : `— <span style="font-size:0.75rem; color:var(--text-muted);">Not attempted</span>`}
               </td>
               <td style="font-size:0.85rem; color:var(--text-secondary); max-width:320px;">
                 ${g.recommendation}
@@ -124,9 +136,9 @@ class ProgressTracker {
             const metadata = document.createElement("span");
             metadata.textContent = [doubt.subject, doubt.grade, doubt.created_at].filter(Boolean).join(" • ");
             summary.append(question, metadata);
-            const answer = document.createElement("p");
+            const answer = document.createElement("div");
             answer.className = "progress-doubt-answer";
-            answer.textContent = doubt.answer;
+            answer.innerHTML = window.doubtSolver.formatMarkdown(doubt.answer);
             card.append(summary, answer);
             doubtsList.appendChild(card);
           });
@@ -136,26 +148,42 @@ class ProgressTracker {
       // Update Prerequisite Gap Map
       const prereqContainer = document.getElementById("prereq-map-container");
       if (prereqContainer) {
-        try {
-          const pres = await fetch("/api/prerequisites/1");
-          const pdata = await pres.json();
-          if (pdata.success && pdata.prerequisites) {
-            prereqContainer.innerHTML = pdata.prerequisites.map(p => `
-              <div class="prereq-tree-item">
-                <div>
-                  <strong style="color:var(--text-primary); font-size:0.92rem;">${p.prerequisite_name}</strong>
-                  <p style="font-size:0.8rem; color:var(--text-secondary); margin-top:0.2rem;">${p.recommendation}</p>
+        const reviewedTopics = data.topics_gaps.filter(topic => topic.attempts > 0);
+        const statusOrder = { critical_gap: 0, needs_revision: 1, in_progress: 2, mastered: 3 };
+        reviewedTopics.sort((a, b) =>
+          statusOrder[a.status] - statusOrder[b.status] || a.score - b.score
+        );
+        const focusTopic = reviewedTopics[0];
+        const title = document.getElementById("prereq-map-title");
+        if (focusTopic) {
+          if (title) title.textContent = `🌲 Prerequisites for ${focusTopic.topic_name}`;
+          try {
+            const pres = await fetch(`/api/prerequisites/${focusTopic.topic_id}`);
+            const pdata = await pres.json();
+            if (pdata.success && pdata.prerequisites.length) {
+              prereqContainer.innerHTML = pdata.prerequisites.map(p => `
+                <div class="prereq-tree-item">
+                  <div>
+                    <strong style="color:var(--text-primary); font-size:0.92rem;">${p.prerequisite_name}</strong>
+                    <p style="font-size:0.8rem; color:var(--text-secondary); margin-top:0.2rem;">${p.recommendation}</p>
+                  </div>
+                  <div>
+                    <span class="status-badge ${p.mastery_status === 'demonstrated' ? 'mastered' : 'needs_revision'}">
+                      ${p.mastery_status === 'demonstrated' ? '✓ Mastered' : '⏳ Needs Practice'}
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span class="status-badge ${p.mastery_status === 'demonstrated' ? 'mastered' : 'needs_revision'}">
-                    ${p.mastery_status === 'demonstrated' ? '✓ Mastered' : '⏳ Needs Practice'}
-                  </span>
-                </div>
-              </div>
-            `).join("");
+              `).join("");
+            } else {
+              prereqContainer.textContent = `No prerequisite checks are configured for ${focusTopic.topic_name}.`;
+            }
+          } catch (e) {
+            console.error("Prereq load error:", e);
+            prereqContainer.textContent = "Could not load prerequisite information.";
           }
-        } catch (e) {
-          console.error("Prereq load error:", e);
+        } else {
+          if (title) title.textContent = "🌲 Prerequisites for your revision topic";
+          prereqContainer.textContent = "Take a topic quiz to get prerequisite guidance related to your results.";
         }
       }
 
@@ -164,7 +192,9 @@ class ProgressTracker {
       if (gapAlertCard) {
         if (data.critical_gaps > 0) {
           gapAlertCard.style.display = "flex";
-          const criticalGap = data.topics_gaps.find(g => g.status === "critical_gap");
+          const criticalGap = data.topics_gaps
+            .filter(g => g.status === "critical_gap")
+            .sort((a, b) => a.score - b.score)[0];
           const alertTitle = document.getElementById("dash-gap-alert-title");
           if (alertTitle && criticalGap) {
             alertTitle.textContent = `Learning Gap Detected: ${criticalGap.topic_name} (${criticalGap.score}%)`;

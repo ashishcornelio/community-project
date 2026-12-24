@@ -20,6 +20,7 @@ class DoubtSolver {
     this.subjectSelect = document.getElementById("doubt-subject-select");
     const sendBtn = document.getElementById("send-btn");
     const micBtn = document.getElementById("mic-btn");
+    const clearChatBtn = document.getElementById("clear-chat-btn");
 
     if (this.classSelect && window.appState && window.appState.currentUser) {
       const match = String(window.appState.currentUser.grade || "").match(/(8|9|10)/);
@@ -39,6 +40,10 @@ class DoubtSolver {
 
     if (micBtn) {
       micBtn.addEventListener("click", () => this.toggleVoiceRecognition());
+    }
+
+    if (clearChatBtn) {
+      clearChatBtn.addEventListener("click", () => this.clearVisibleChat());
     }
   }
 
@@ -63,7 +68,7 @@ class DoubtSolver {
           query: conversation.question
         });
       });
-      this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+      this.scrollToLatest();
     } catch (error) {
       console.error("Conversation history load error:", error);
       this.messagesContainer.innerHTML = `<div class="chat-empty-state">Your saved conversations could not be loaded. Please refresh to try again.</div>`;
@@ -74,6 +79,24 @@ class DoubtSolver {
     const emptyState = document.createElement("div");
     emptyState.className = "chat-empty-state";
     emptyState.textContent = "Your saved conversations will appear here.";
+    this.messagesContainer.appendChild(emptyState);
+  }
+
+  scrollToLatest() {
+    if (!this.messagesContainer) return;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+      });
+    });
+  }
+
+  clearVisibleChat() {
+    if (!this.messagesContainer) return;
+    this.messagesContainer.innerHTML = "";
+    const emptyState = document.createElement("div");
+    emptyState.className = "chat-empty-state";
+    emptyState.textContent = "Chat cleared. Your saved answers are still available in Progress & Gaps.";
     this.messagesContainer.appendChild(emptyState);
   }
 
@@ -149,6 +172,8 @@ class DoubtSolver {
 
     // Show loading typing indicator
     const typingId = this.showTypingIndicator();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
 
     // Call API
     try {
@@ -163,8 +188,15 @@ class DoubtSolver {
           subject: subject,
           language: activeLang,
           grade: grade
-        })
+        }),
+        signal: controller.signal
       });
+
+      if (response.status === 401) {
+        this.removeTypingIndicator(typingId);
+        window.location.href = "/login";
+        return;
+      }
 
       const data = await response.json();
       this.removeTypingIndicator(typingId);
@@ -175,11 +207,16 @@ class DoubtSolver {
           query: text
         });
       } else {
-        this.appendMessage("I couldn't process that question right now. Please try asking again!", "ai");
+        this.appendMessage(data.error || "I couldn't process that question right now. Please try asking again!", "ai");
       }
     } catch (err) {
       this.removeTypingIndicator(typingId);
-      this.appendMessage("Network connection interrupted. Please try again.", "ai");
+      const message = err.name === "AbortError"
+        ? "The AI is taking too long to respond. Please try again."
+        : "Network connection interrupted. Please try again.";
+      this.appendMessage(message, "ai");
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
@@ -223,7 +260,7 @@ class DoubtSolver {
     }
 
     this.messagesContainer.appendChild(bubble);
-    this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+    this.scrollToLatest();
   }
 
   showTypingIndicator() {
@@ -231,9 +268,9 @@ class DoubtSolver {
     const bubble = document.createElement("div");
     bubble.className = "chat-bubble ai";
     bubble.id = id;
-    bubble.innerHTML = `<span style="color:var(--text-muted); font-style:italic;">Searching your textbook PDFs for the exact chapter and page...</span>`;
+    bubble.textContent = "Thinking through your question...";
     this.messagesContainer.appendChild(bubble);
-    this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+    this.scrollToLatest();
     return id;
   }
 
@@ -242,21 +279,183 @@ class DoubtSolver {
     if (el) el.remove();
   }
 
-  formatMarkdown(text) {
-    let html = text
+  formatInlineMarkdown(text) {
+    const cleanMath = String(text || "")
+      .replace(/\\\[([\s\S]*?)\\\]/g, "$1")
+      .replace(/\\\(([\s\S]*?)\\\)/g, "$1")
+      .replace(/\$\$([\s\S]*?)\$\$/g, "$1")
+      .replace(/\$([^$\n]+)\$/g, "$1")
+      .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "$1/$2")
+      .replace(/\\sqrt\{([^{}]+)\}/g, "√($1)")
+      .replace(/\\text\{([^{}]*)\}|\\mathrm\{([^{}]*)\}|\\mathbf\{([^{}]*)\}/g, "$1$2$3")
+      .replace(/\\times/g, "×")
+      .replace(/\\cdot/g, "·")
+      .replace(/\\pm/g, "±")
+      .replace(/\\leq/g, "≤")
+      .replace(/\\geq/g, "≥")
+      .replace(/\\neq/g, "≠")
+      .replace(/\\approx/g, "≈")
+      .replace(/\\pi/g, "π")
+      .replace(/\\theta/g, "θ")
+      .replace(/\\alpha/g, "α")
+      .replace(/\\beta/g, "β")
+      .replace(/\\Delta/g, "Δ")
+      .replace(/\\([{}])/g, "$1");
+    let html = cleanMath
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/### (.*?)\n/g, '<h4 style="color:#a5b4fc; margin-bottom:0.4rem;">$1</h4>')
-      .replace(
-        /\[([^\]]+)\]\((\/[^)\s]+|https?:\/\/[^)\s]+)\)/g,
-        '<a href="$2" target="_blank" rel="noopener" style="color:#7dd3fc; text-decoration:underline;">$1</a>'
-      )
-      .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*(.*?)\*/g, '<em>$1</em>')
-      .replace(/\n\n/g, '<br><br>')
-      .replace(/\n/g, '<br>');
+      .replace(/>/g, "&gt;");
+
+    // Render links first so underscores/asterisks inside URLs are never altered
+    const links = [];
+    html = html.replace(
+      /\[([^\]]+)\]\((\/[^)\s]+|https?:\/\/[^)\s]+)\)/g,
+      (_match, label, url) => {
+        const isPageLink = /open/i.test(label) && /textbooks\/read/i.test(url);
+        const cls = isPageLink ? "md-page-link" : "md-link";
+        const anchor = `<a class="${cls}" href="${url}" target="_blank" rel="noopener">${label}</a>`;
+        links.push(anchor);
+        return `\u0000LINK${links.length - 1}\u0000`;
+      }
+    );
+
+    html = html
+      .replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>')
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\w)/g, "$1<em>$2</em>");
+
+    html = html.replace(/\u0000LINK(\d+)\u0000/g, (_m, idx) => links[Number(idx)] || "");
     return html;
+  }
+
+  formatMarkdown(text) {
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      // Fenced code block
+      if (trimmed.startsWith("```")) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++;
+        const escaped = codeLines
+          .join("\n")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        blocks.push(`<pre class="md-code"><code>${escaped}</code></pre>`);
+        continue;
+      }
+
+      const tableCells = value => value.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
+      const isTableSeparator = value =>
+        value.includes("|") && tableCells(value).every(cell => /^:?-{3,}:?$/.test(cell));
+      if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1].trim())) {
+        const headers = tableCells(trimmed);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().includes("|")) {
+          rows.push(tableCells(lines[i]));
+          i++;
+        }
+        const headerHtml = headers.map(cell => `<th>${this.formatInlineMarkdown(cell)}</th>`).join("");
+        const bodyHtml = rows.map(row =>
+          `<tr>${headers.map((_header, index) =>
+            `<td>${this.formatInlineMarkdown(row[index] || "")}</td>`
+          ).join("")}</tr>`
+        ).join("");
+        blocks.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`);
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        blocks.push('<hr class="md-divider">');
+        i++;
+        continue;
+      }
+
+      // Headings (#, ##, ###, ####)
+      const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        const cls = level <= 2 ? "md-heading md-heading-lg" : "md-heading";
+        blocks.push(`<h4 class="${cls}">${this.formatInlineMarkdown(headingMatch[2])}</h4>`);
+        i++;
+        continue;
+      }
+
+      // Blockquote (> ...)
+      if (/^>\s?/.test(trimmed)) {
+        const quoteLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+          i++;
+        }
+        const quoteHtml = quoteLines.map(l => this.formatInlineMarkdown(l)).join("<br>");
+        blocks.push(`<blockquote class="md-quote">${quoteHtml}</blockquote>`);
+        continue;
+      }
+
+      // Unordered list (-, *, •)
+      if (/^([-*•])\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^([-*•])\s+/.test(lines[i].trim())) {
+          const itemText = lines[i].trim().replace(/^([-*•])\s+/, "");
+          items.push(`<li>${this.formatInlineMarkdown(itemText)}</li>`);
+          i++;
+        }
+        blocks.push(`<ul class="md-list">${items.join("")}</ul>`);
+        continue;
+      }
+
+      // Ordered list (1. , 2. )
+      if (/^\d+[.)]\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+          const itemText = lines[i].trim().replace(/^\d+[.)]\s+/, "");
+          items.push(`<li>${this.formatInlineMarkdown(itemText)}</li>`);
+          i++;
+        }
+        blocks.push(`<ol class="md-list">${items.join("")}</ol>`);
+        continue;
+      }
+
+      // Regular paragraph (group contiguous plain lines until blank line or block marker)
+      const paraLines = [];
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (
+          !cur ||
+          cur.startsWith("```") ||
+          /^(-{3,}|\*{3,}|_{3,})$/.test(cur) ||
+          /^(#{1,4})\s+/.test(cur) ||
+          /^>\s?/.test(cur) ||
+          /^([-*•])\s+/.test(cur) ||
+          /^\d+[.)]\s+/.test(cur)
+        ) {
+          break;
+        }
+        paraLines.push(this.formatInlineMarkdown(cur));
+        i++;
+      }
+      blocks.push(`<p class="md-paragraph">${paraLines.join("<br>")}</p>`);
+    }
+
+    return `<div class="md-content">${blocks.join("")}</div>`;
   }
 
   speakText(text) {
@@ -267,7 +466,12 @@ class DoubtSolver {
     window.speechSynthesis.cancel(); // Stop any ongoing speech
 
     // Clean markdown symbols for clearer speech
-    const cleanSpeech = text.replace(/###|\*\*|\*|✓|💡|📌/g, "");
+    const cleanSpeech = String(text || "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^#{1,4}\s+/gm, "")
+      .replace(/^>\s?/gm, "")
+      .replace(/^-{3,}$/gm, "")
+      .replace(/\*\*|\*|`|✓|💡|📌|📖/g, "");
     const utterance = new SpeechSynthesisUtterance(cleanSpeech);
 
     const lang = window.appState ? window.appState.currentLanguage : "en";
@@ -317,9 +521,17 @@ class DoubtSolver {
       if (topic) {
         if (window.loadNotesTopics) await window.loadNotesTopics(topic.slug);
         const select = document.getElementById("notes-topic-select");
-        if (select) select.value = topic.slug;
-        const generateButton = document.getElementById("generate-notes-btn");
-        if (generateButton) generateButton.click();
+        const hasTopicOption = select && Array.from(select.options).some(option => option.value === topic.slug);
+        if (hasTopicOption) {
+          select.value = topic.slug;
+          const generateButton = document.getElementById("generate-notes-btn");
+          if (generateButton) generateButton.click();
+        } else {
+          const output = document.getElementById("notes-output-area");
+          if (output) {
+            output.textContent = "Choose a Mathematics, Science, or Social Science topic to generate notes.";
+          }
+        }
       }
     }
   }

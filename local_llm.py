@@ -4,6 +4,8 @@ Downloads quantized .gguf models from Hugging Face Hub on demand and runs
 local chat-completion inference via llama-cpp-python (no Ollama required).
 """
 
+import glob
+import logging
 import os
 import re
 import threading
@@ -18,6 +20,35 @@ DEFAULT_GGUF_FILE = "Qwen3-8B-Q4_K_M.gguf"
 DEFAULT_MODELS_DIR = "gguf"
 DEFAULT_GPU_LAYERS = -1
 DEFAULT_CTX_SIZE = 4096
+
+logger = logging.getLogger(__name__)
+
+_DLL_DIRS_REGISTERED = False
+
+
+def _register_windows_cuda_dll_dirs() -> None:
+    """Ensure Windows can locate CUDA runtime DLLs (e.g. cublas64_*.dll) for ggml-cuda.dll."""
+    global _DLL_DIRS_REGISTERED
+    if _DLL_DIRS_REGISTERED or os.name != "nt" or not hasattr(os, "add_dll_directory"):
+        return
+    _DLL_DIRS_REGISTERED = True
+
+    candidates = []
+    cuda_root = os.environ.get("CUDA_PATH")
+    if cuda_root:
+        candidates.extend([os.path.join(cuda_root, "bin", "x64"), os.path.join(cuda_root, "bin")])
+
+    toolkit_base = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"
+    if os.path.isdir(toolkit_base):
+        for ver_dir in sorted(glob.glob(os.path.join(toolkit_base, "v*")), reverse=True):
+            candidates.extend([os.path.join(ver_dir, "bin", "x64"), os.path.join(ver_dir, "bin")])
+
+    for path in candidates:
+        if os.path.isdir(path):
+            try:
+                os.add_dll_directory(path)
+            except OSError:
+                pass
 
 
 def _parse_int_env(name: str, default: int) -> int:
@@ -35,6 +66,14 @@ def resolve_models_dir(models_dir: str | None = None) -> str:
     if os.path.isabs(raw_dir):
         return raw_dir
     return os.path.join(BASE_DIR, raw_dir)
+
+
+def _clean_model_output(text: str) -> str:
+    """Remove Qwen3 <think>...</think> reasoning blocks cleanly."""
+    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL)
+    # If generation hit max_tokens inside an unclosed <think> block, drop the tag prefix
+    cleaned = re.sub(r"^<think>.*$", "", cleaned, flags=re.DOTALL)
+    return cleaned.strip()
 
 
 class LocalGGUFEngine:
@@ -84,6 +123,7 @@ class LocalGGUFEngine:
         return downloaded_path
 
     def _load_llama_model(self):
+        _register_windows_cuda_dll_dirs()
         try:
             from llama_cpp import Llama
         except ImportError as exc:
@@ -92,12 +132,39 @@ class LocalGGUFEngine:
                 "Install it with: pip install llama-cpp-python"
             ) from exc
 
-        return Llama(
-            model_path=self.model_path,
-            n_ctx=self.n_ctx,
-            n_gpu_layers=self.n_gpu_layers,
-            verbose=False,
-        )
+        load_options = {
+            "model_path": self.model_path,
+            "n_ctx": self.n_ctx,
+            "n_gpu_layers": self.n_gpu_layers,
+            "verbose": False,
+        }
+        if self.n_gpu_layers == 0:
+            load_options.update(n_batch=128, n_ubatch=128, offload_kqv=False)
+
+        try:
+            return Llama(**load_options)
+        except Exception as gpu_error:
+            if self.n_gpu_layers == 0:
+                raise
+
+            logger.warning(
+                "Local GGUF GPU initialization failed (%s); retrying with CPU-only inference.",
+                gpu_error,
+            )
+            self.n_gpu_layers = 0
+            load_options.update(
+                n_gpu_layers=0,
+                n_batch=128,
+                n_ubatch=128,
+                offload_kqv=False,
+            )
+            try:
+                return Llama(**load_options)
+            except Exception as cpu_error:
+                raise RuntimeError(
+                    f"Local GGUF initialization failed on GPU ({gpu_error}) "
+                    f"and CPU ({cpu_error})."
+                ) from cpu_error
 
     def chat(
         self,
@@ -107,9 +174,13 @@ class LocalGGUFEngine:
         max_tokens: int = 1024,
     ) -> dict:
         """Run a chat completion against the loaded .gguf model."""
+        prompt_text = user_prompt
+        if "qwen3" in self.model_name.lower() and "/no_think" not in prompt_text and "/think" not in prompt_text:
+            prompt_text = f"{prompt_text}\n/no_think"
+
         messages = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": prompt_text},
         ]
         with self._lock:
             completion = self.llm.create_chat_completion(
@@ -118,14 +189,13 @@ class LocalGGUFEngine:
                 max_tokens=max_tokens,
             )
 
-        content = (
+        raw_content = (
             completion.get("choices", [{}])[0]
             .get("message", {})
             .get("content", "")
             or ""
-        ).strip()
-        # Strip Qwen3 reasoning blocks (<think>...</think>) if emitted
-        content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+        )
+        content = _clean_model_output(raw_content)
 
         return {
             "text": content,
@@ -150,11 +220,9 @@ if __name__ == "__main__":
     print(f"GPU Layers  : {gpu_layers} (-1 = full offload, 0 = CPU only)")
     print(f"Context Size: {ctx_size}")
 
+    _register_windows_cuda_dll_dirs()
     try:
         import llama_cpp
-        supports_gpu = getattr(llama_cpp, "llama_supports_gpu_offload", None)
-        if callable(supports_gpu):
-            print(f"CUDA/GPU Offload Supported: {supports_gpu()}")
     except ImportError:
         print("llama-cpp-python is NOT installed yet.")
         print("CPU install : pip install llama-cpp-python huggingface-hub")
@@ -173,6 +241,10 @@ if __name__ == "__main__":
         n_ctx=ctx_size,
     )
     print(f"Model loaded in {time.time() - t0:.2f}s from: {engine.model_path}")
+    print(f"GPU Layers Used: {engine.n_gpu_layers} (-1 = full offload, 0 = CPU only)")
+    supports_gpu = getattr(llama_cpp, "llama_supports_gpu_offload", None)
+    if callable(supports_gpu):
+        print(f"CUDA/GPU Offload Supported: {supports_gpu()}")
 
     t1 = time.time()
     reply = engine.chat(
@@ -184,4 +256,3 @@ if __name__ == "__main__":
     print(f"Inference completed in {time.time() - t1:.2f}s")
     print(f"Provider: {reply['provider']} | Model: {reply['model']}")
     print("Sample Output:\n" + reply["text"])
-

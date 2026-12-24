@@ -469,6 +469,9 @@ def solve_doubt():
     result = ai_engine.solve_doubt(
         query, subject, language, grade=grade, textbook_id=textbook_id
     )
+    if not result.get("success"):
+        return jsonify(result), 503
+
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
@@ -1325,17 +1328,29 @@ def get_user_progress(user_id):
     for g in gaps:
         sub = g["subject_name"]
         if sub not in subject_map:
-            subject_map[sub] = {"scores": [], "color": g["subject_color"]}
+            subject_map[sub] = {
+                "scores": [],
+                "color": g["subject_color"],
+                "total_topics": 0,
+                "attempted_topics": 0,
+                "quiz_attempts": 0,
+            }
+        subject_map[sub]["total_topics"] += 1
+        subject_map[sub]["quiz_attempts"] += g["attempts"]
         if g["attempts"] > 0:
             subject_map[sub]["scores"].append(g["score"])
+            subject_map[sub]["attempted_topics"] += 1
 
     subject_breakdown = []
     for sub, val in subject_map.items():
-        avg = round(sum(val["scores"]) / len(val["scores"]), 1) if val["scores"] else 0.0
+        avg = round(sum(val["scores"]) / len(val["scores"]), 1) if val["scores"] else None
         subject_breakdown.append({
             "subject": sub,
             "average": avg,
-            "color": val["color"]
+            "color": val["color"],
+            "total_topics": val["total_topics"],
+            "attempted_topics": val["attempted_topics"],
+            "quiz_attempts": val["quiz_attempts"],
         })
 
     doubts = conn.execute("""
@@ -1353,6 +1368,7 @@ def get_user_progress(user_id):
         "in_progress": in_progress,
         "critical_gaps": critical,
         "not_started": not_started,
+        "has_quiz_data": bool(scores),
         "subject_breakdown": subject_breakdown,
         "topics_gaps": gaps,
         "doubts": [dict(row) for row in doubts]
