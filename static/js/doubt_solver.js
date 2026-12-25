@@ -10,6 +10,7 @@ class DoubtSolver {
     this.chatInput = null;
     this.isListening = false;
     this.recognition = null;
+    this.currentSpeech = null;
     this.initSpeechRecognition();
   }
 
@@ -93,6 +94,7 @@ class DoubtSolver {
 
   clearVisibleChat() {
     if (!this.messagesContainer) return;
+    this.stopSpeech();
     this.messagesContainer.innerHTML = "";
     const emptyState = document.createElement("div");
     emptyState.className = "chat-empty-state";
@@ -232,13 +234,23 @@ class DoubtSolver {
     bubble.innerHTML = formattedHtml;
 
     if (sender === "ai") {
-      // Add text-to-speech speaker button
+      // Add text-to-speech controls
+      const audioControls = document.createElement("div");
+      audioControls.className = "audio-tts-controls";
+
       const speakBtn = document.createElement("button");
       speakBtn.className = "audio-tts-btn";
-      speakBtn.style.marginTop = "0.75rem";
       speakBtn.innerHTML = "🔊 Listen to Explanation";
-      speakBtn.onclick = () => this.speakText(content);
-      bubble.appendChild(speakBtn);
+      speakBtn.onclick = () => this.speakText(content, speakBtn, stopBtn);
+      audioControls.appendChild(speakBtn);
+
+      const stopBtn = document.createElement("button");
+      stopBtn.className = "audio-tts-stop-btn";
+      stopBtn.textContent = "⏹ Stop Listening";
+      stopBtn.hidden = true;
+      stopBtn.onclick = () => this.stopSpeech();
+      audioControls.appendChild(stopBtn);
+      bubble.appendChild(audioControls);
 
       // Add related action pills if available
       if (actions && actions.length > 0) {
@@ -458,12 +470,12 @@ class DoubtSolver {
     return `<div class="md-content">${blocks.join("")}</div>`;
   }
 
-  speakText(text) {
+  speakText(text, speakBtn, stopBtn) {
     if (!("speechSynthesis" in window)) {
       alert("Text-to-speech not supported in this browser.");
       return;
     }
-    window.speechSynthesis.cancel(); // Stop any ongoing speech
+    this.stopSpeech();
 
     // Clean markdown symbols for clearer speech
     const cleanSpeech = String(text || "")
@@ -480,7 +492,32 @@ class DoubtSolver {
     else utterance.lang = "en-IN";
 
     utterance.rate = 0.95; // Slightly slower for better high-school comprehension
+    this.currentSpeech = { utterance, speakBtn, stopBtn };
+    speakBtn.disabled = true;
+    stopBtn.hidden = false;
+    utterance.onend = () => this.finishSpeech(utterance);
+    utterance.onerror = () => this.finishSpeech(utterance);
     window.speechSynthesis.speak(utterance);
+  }
+
+  finishSpeech(utterance) {
+    if (!this.currentSpeech || this.currentSpeech.utterance !== utterance) return;
+    const { speakBtn, stopBtn } = this.currentSpeech;
+    this.currentSpeech = null;
+    speakBtn.disabled = false;
+    stopBtn.hidden = true;
+  }
+
+  stopSpeech() {
+    const speech = this.currentSpeech;
+    this.currentSpeech = null;
+    if (speech) {
+      speech.speakBtn.disabled = false;
+      speech.stopBtn.hidden = true;
+    }
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
   }
 
   findRelatedTopic(context) {
